@@ -120,6 +120,7 @@ body.lock{overflow:hidden}
 .loader input[type=url],.loader input[type=text]{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:11px 13px;color:var(--ink)}
 .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .controls .grow{flex:1}
+.room:not(.has-video) #controls,.room:not(.has-video) .subs-row{display:none!important}
 .controls #ppBtn{min-width:84px}
 .toggle[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 .now{color:var(--muted);font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -166,7 +167,7 @@ body.lock{overflow:hidden}
 
 .float-react{position:fixed;bottom:110px;font-size:34px;pointer-events:none;z-index:40;animation:rise 2.4s ease-out forwards}
 @keyframes rise{from{transform:translateY(0);opacity:1}to{transform:translateY(-260px);opacity:0}}
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(100px + env(safe-area-inset-bottom));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:999px;font-size:14px;z-index:50;max-width:calc(100% - 32px);text-align:center}
+.toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(12px + env(safe-area-inset-top));box-shadow:0 6px 24px rgb(0 0 0 / .35);cursor:pointer;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:999px;font-size:14px;z-index:50;max-width:calc(100% - 32px);text-align:center}
 .help{font-size:12px;color:var(--muted);margin:0}
 
 @media (max-width:900px){
@@ -176,6 +177,16 @@ body.lock{overflow:hidden}
   .tiles{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
   .chat{min-height:260px;max-height:360px}
   .dock{position:sticky;bottom:0;z-index:5}
+}
+@media (max-width:640px){
+  .loader{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .loader input[type=text]{grid-column:1/-1;min-width:0}
+  .loader button[type=submit]{grid-column:1/-1}
+  .controls{display:grid;grid-template-columns:1fr 1fr 1.5fr 1fr;gap:8px;align-items:stretch}
+  .controls #backBtn,.controls #ppBtn,.controls #fsBtn,.controls #fwdBtn{white-space:nowrap;font-size:13px}
+  .controls .grow{display:none}
+  .controls .btn{width:100%;min-width:0;padding-left:6px;padding-right:6px}
+  .controls #duckBtn{grid-column:span 2;}.controls #syncBtn{grid-column:span 2;}.controls #duckBtn,.controls #syncBtn{white-space:normal;line-height:1.2}
 }
 @media (max-width:480px){.ctl{min-width:50px}.ctl i{width:44px;height:44px}.bar .logo b{display:none}.long{display:none}.short{display:inline}.features{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.float-react{animation-duration:.01s}}
@@ -190,6 +201,7 @@ body.lock{overflow:hidden}
     <h1 style="font-size:28px" id="lobbyTitle">Watch together, from anywhere.</h1>
     <p class="lead" id="lobbyLead">Start a room, send the link to your friends, and watch the same video at the same moment while you talk.</p>
     <label class="field">Your name<input id="nameIn" maxlength="30" placeholder="e.g. Sara" autocomplete="nickname"></label>
+    <button class="btn" id="rejoinBtn" type="button" hidden></button>
     <button class="btn" id="createBtn" type="button">Start a new room</button>
     <div id="joinBlock">
       <div class="or">or join a friend</div>
@@ -234,7 +246,7 @@ body.lock{overflow:hidden}
         <div class="tap-sync" id="tapSync" hidden><button class="btn" type="button" id="tapSyncBtn">Tap to join the playback</button></div>
       </div>
       <form class="loader" id="loadForm">
-        <input type="text" id="urlIn" placeholder="Paste a YouTube or video link (.mp4, .webm)" autocomplete="off">
+        <input type="text" id="urlIn" placeholder="Paste a YouTube or video link" autocomplete="off">
         <button class="btn" type="submit">Play for everyone</button>
         <button class="btn ghost" type="button" id="queueAddBtn">Add to queue</button>
         <label class="btn ghost" for="fileIn" style="cursor:pointer">Use a file</label>
@@ -246,8 +258,8 @@ body.lock{overflow:hidden}
         <button class="btn ghost sm" type="button" id="fsBtn">⛶ Full screen</button>
         <button class="btn ghost sm" type="button" id="fwdBtn" aria-label="Forward 10 seconds">10s ⟳</button>
         <span class="grow"></span>
-        <button class="btn ghost sm toggle" type="button" id="duckBtn" aria-pressed="false">Lower movie when friends talk</button>
-        <button class="btn ghost sm" type="button" id="syncBtn">Sync everyone to me</button>
+        <button class="btn ghost sm toggle" type="button" id="duckBtn" aria-pressed="false">Quieter when friends talk</button>
+        <button class="btn ghost sm" type="button" id="syncBtn">Sync all to me</button>
       </div>
       <div class="now"><span id="nowText">Nothing playing yet.</span></div>
       <div class="subs-row">
@@ -312,7 +324,8 @@ const S={room:"",id:"",name:"",es:null,offset:0,ice:[],welcomed:false,
 const now=()=>Date.now()+S.offset;
 window.__majlis=S; /* handy for troubleshooting in the browser console */
 
-function toast(m){const t=$("#toast");t.textContent=m;t.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(()=>t.hidden=true,2600)}
+function toast(m){const t=$("#toast");t.textContent=m;t.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(()=>t.hidden=true,Math.min(4500,1800+m.length*25))}
+$("#toast").addEventListener("click",()=>{$("#toast").hidden=true});
 function initials(n){return (n||"?").trim().split(/\s+/).map(p=>p[0]).slice(0,2).join("").toUpperCase()}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function copy(text){
@@ -329,6 +342,12 @@ if(pathCode){
   $("#lobbyLead").textContent="Type your name and join. Your friends are waiting.";
   $("#createBtn").textContent="Join the room";$("#joinBlock").hidden=true;
 }
+let lastRoom=null;try{lastRoom=localStorage.getItem("majlis.lastRoom")}catch(e){}
+if(!pathCode&&lastRoom){
+  const rb=$("#rejoinBtn");rb.textContent="Back to room "+lastRoom;rb.hidden=false;
+  $("#createBtn").classList.add("ghost");
+  rb.addEventListener("click",()=>{const n=needName();if(!n)return;enter(lastRoom,n)});
+}
 function needName(){const n=$("#nameIn").value.trim();if(!n){$("#nameIn").focus();toast("Type your name first.");return null}try{localStorage.setItem("majlis.name",n)}catch(e){}return n}
 function newCode(){const a="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";let s="";const r=crypto.getRandomValues(new Uint8Array(6));r.forEach(b=>s+=a[b%a.length]);return s}
 $("#createBtn").addEventListener("click",()=>{const n=needName();if(!n)return;enter(pathCode?pathCode.toUpperCase():newCode(),n)});
@@ -341,6 +360,7 @@ async function enter(code,name){
   try{S.id=sessionStorage.getItem("majlis.id."+code)||crypto.randomUUID()}catch(e){S.id=Math.random().toString(36).slice(2)}
   try{sessionStorage.setItem("majlis.id."+code,S.id)}catch(e){}
   history.replaceState(null,"","/r/"+code);
+  try{localStorage.setItem("majlis.lastRoom",code)}catch(e){}
   $("#lobby").hidden=true;$("#room").hidden=false;$("#codeTag").textContent=code;
   renderDock();addTile("me",name,true);
   try{
@@ -608,6 +628,7 @@ const P={
   seek(t){if(kind==="yt")yt&&yt.seekTo(t,true);else{try{mv.currentTime=t}catch(e){}}}
 };
 function showStage(k){
+  $("#room").classList.toggle("has-video",!!k);
   $("#emptyStage").hidden=!!k;$("#ytHolder").hidden=k!=="yt";mv.hidden=!(k==="url"||k==="file");
 }
 function load(v,cb){
