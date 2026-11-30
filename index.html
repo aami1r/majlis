@@ -83,6 +83,8 @@ button{cursor:pointer}
 body.lock{overflow:hidden}
 .fs-pops,.fs-bar{display:none}
 .stage.is-fs .fs-pops{display:flex;position:absolute;inset-inline-start:max(16px,env(safe-area-inset-left));bottom:calc(84px + env(safe-area-inset-bottom));flex-direction:column;gap:8px;max-width:min(420px,80%);z-index:5;pointer-events:none}
+.stage.show-pops .fs-pops{display:flex;position:absolute;inset-inline-start:12px;bottom:12px;flex-direction:column;gap:6px;max-width:80%;z-index:5;pointer-events:none}
+.stage.show-pops .pop{font-size:13px;padding:6px 10px}
 .pop{background:rgb(20 23 42 / .88);border:1px solid var(--line);color:var(--ink);padding:9px 14px;border-radius:14px;font-size:15px;line-height:1.35;overflow-wrap:anywhere;box-shadow:0 6px 20px rgb(0 0 0 / .4);animation:popin .25s ease-out;transition:opacity .5s}
 .pop b{color:var(--accent);margin-inline-end:6px}
 .pop.sys{font-size:13px;color:var(--muted)}
@@ -122,6 +124,8 @@ body.lock{overflow:hidden}
 .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .controls .grow{flex:1}
 .room:not(.has-video) #controls,.room:not(.has-video) .subs-row{display:none!important}
+.room:not(.more-open) #duckBtn,.room:not(.more-open) #syncBtn,.room:not(.more-open) #pipBtn,.room:not(.more-open) .subs-row{display:none!important}
+#moreBtn{color:var(--muted)}
 .controls #ppBtn{min-width:84px}
 .toggle[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 .now{color:var(--muted);font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -187,7 +191,7 @@ body.lock{overflow:hidden}
   .controls #backBtn,.controls #ppBtn,.controls #fsBtn,.controls #fwdBtn{white-space:nowrap;font-size:13px}
   .controls .grow{display:none}
   .controls .btn{width:100%;min-width:0;padding-left:6px;padding-right:6px}
-  .controls #duckBtn{grid-column:span 2;}.controls #syncBtn{grid-column:span 2;}.controls #duckBtn,.controls #syncBtn{white-space:normal;line-height:1.2}
+  .controls #duckBtn{grid-column:span 2;}.controls #moreBtn{grid-column:1/-1;}.controls #pipBtn{grid-column:1/-1;}.controls #syncBtn{grid-column:span 2;}.controls #duckBtn,.controls #syncBtn{white-space:normal;line-height:1.2}
 }
 @media (max-width:480px){.ctl{min-width:50px}.ctl i{width:44px;height:44px}.bar .logo b{display:none}.long{display:none}.short{display:inline}.features{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.float-react{animation-duration:.01s}}
@@ -228,7 +232,7 @@ body.lock{overflow:hidden}
     <div class="stage-col">
       <div class="stage" id="stage">
         <div id="ytHolder" hidden><div id="yt"></div></div>
-        <video id="mainVideo" playsinline controls controlslist="nofullscreen" disablepictureinpicture hidden></video>
+        <video id="mainVideo" playsinline controls controlslist="nofullscreen" autopictureinpicture x-webkit-airplay="allow" hidden></video>
         <video class="screen-big" id="bigView" playsinline autoplay hidden></video>
         <span class="stage-tag" id="stageTag" hidden></span>
         <div class="empty-stage" id="emptyStage"><div><h2>Pick something to watch</h2><p>Paste a YouTube link or a video link below. Everyone in the room will see it.</p></div></div>
@@ -262,6 +266,8 @@ body.lock{overflow:hidden}
         <span class="grow"></span>
         <button class="btn ghost sm toggle" type="button" id="duckBtn" aria-pressed="false">Quieter when friends talk</button>
         <button class="btn ghost sm" type="button" id="syncBtn">Sync all to me</button>
+        <button class="btn ghost sm" type="button" id="pipBtn" hidden>⧉ Pop out video</button>
+        <button class="btn ghost sm" type="button" id="moreBtn" aria-expanded="false">More options ▾</button>
       </div>
       <div class="now"><span id="nowText">Nothing playing yet.</span></div>
       <div class="subs-row">
@@ -380,12 +386,13 @@ function connect(){
   es.addEventListener("welcome",e=>onWelcome(JSON.parse(e.data)));
   es.addEventListener("join",e=>{const d=JSON.parse(e.data);
     if(S.peers.has(d.id)){const p=S.peers.get(d.id);if(p.pc){p.pc.close();p.pc=null}p.pending=[];p.media=d.media||p.media;updatePeerTile(d.id);sys(d.name+" reconnected")}
-    else{ensurePeer(d.id,d.name,d.media);sys(d.name+" joined")}});
-  es.addEventListener("leave",e=>{const d=JSON.parse(e.data);const p=S.peers.get(d.id);if(p)sys(p.name+" left");dropPeer(d.id)});
+    else{ensurePeer(d.id,d.name,d.media);sys(d.name+" joined");pop("",d.name+" joined 👋",true)}});
+  es.addEventListener("leave",e=>{const d=JSON.parse(e.data);const p=S.peers.get(d.id);if(p){sys(p.name+" left");pop("",p.name+" left",true)}dropPeer(d.id)});
   es.addEventListener("msg",e=>onMsg(JSON.parse(e.data)));
   es.addEventListener("full",e=>{es.close();toast("This room is full ("+JSON.parse(e.data).max+" people). Ask the host for a new room.")});
-  es.onerror=()=>$("#bar").classList.add("conn-bad");
-  es.onopen=()=>$("#bar").classList.remove("conn-bad");
+  es.onerror=()=>{$("#bar").classList.add("conn-bad");
+    if(es.readyState===2&&S.es===es){clearTimeout(S.retryT);S.retryT=setTimeout(()=>{if(S.es===es)connect()},S.retryMs=Math.min((S.retryMs||1500)*1.6,15000))}};
+  es.onopen=()=>{$("#bar").classList.remove("conn-bad");S.retryMs=1500};
 }
 function post(type,data,to){
   return fetch("/send",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({room:S.room,from:S.id,type,data,to})}).catch(()=>{});
@@ -598,12 +605,16 @@ $("#scrBtn").addEventListener("click",async()=>{
 });
 function stopScreen(){if(S.screenTrack)S.screenTrack.stop();S.screenTrack=null;S.screenOn=false;setVideoTrack(S.camOn?S.camTrack:null);renderDock();updateMeTile();sendMedia()}
 $("#leaveBtn").addEventListener("click",()=>{S.es&&S.es.close();S.peers.forEach((_,id)=>dropPeer(id));[S.mic,S.camTrack,S.screenTrack].forEach(t=>t&&t.stop());location.href="/"});
-$("#inviteBtn").addEventListener("click",()=>copy(location.origin+"/r/"+S.room));
+$("#inviteBtn").addEventListener("click",()=>{const url=location.origin+"/r/"+S.room;
+  if(navigator.share&&matchMedia("(pointer:coarse)").matches)navigator.share({title:"Majlis",text:"Come watch with me on Majlis 🍿",url}).catch(e=>{if(e&&e.name!=="AbortError")copy(url)});
+  else copy(url)});
 
 /* ---------- chat ---------- */
+S.chatHidden=false;
+try{new IntersectionObserver(es=>{S.chatHidden=!es[0].isIntersecting;$("#stage").classList.toggle("show-pops",S.chatHidden&&!!kind)},{threshold:0.3,rootMargin:"0px 0px -100px 0px"}).observe(document.querySelector(".chat"))}catch(e){}
 function chatLine(name,text){const d=document.createElement("div");d.className="msg";d.innerHTML=`<b>${esc(name)}</b>${esc(text)}`;addMsg(d);pop(name,text)}
 function pop(name,text,isSys){
-  if(!isFs())return;const box=$("#fsPops");
+  if(!isFs()&&!S.chatHidden)return;const box=$("#fsPops");
   const el=document.createElement("div");el.className="pop"+(isSys?" sys":"");el.innerHTML=isSys?esc(text):`<b>${esc(name)}</b>${esc(text)}`;
   box.appendChild(el);while(box.children.length>5)box.firstChild.remove();
   setTimeout(()=>el.classList.add("out"),isSys?3500:8000);setTimeout(()=>el.remove(),isSys?4100:8600);
@@ -634,8 +645,22 @@ const P={
   pause(){if(kind==="yt")yt&&yt.pauseVideo();else mv.pause()},
   seek(t){if(kind==="yt")yt&&yt.seekTo(t,true);else{try{mv.currentTime=t}catch(e){}}}
 };
+let hls=null;
+function killHls(){if(hls){try{hls.destroy()}catch(e){}hls=null}}
+function loadHlsLib(){if(window.Hls)return Promise.resolve();if(loadHlsLib.p)return loadHlsLib.p;
+  loadHlsLib.p=new Promise((ok,no)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js";s.onload=ok;s.onerror=()=>{loadHlsLib.p=null;no()};document.head.appendChild(s)});return loadHlsLib.p}
+function setVideoSrc(src){killHls();
+  if(/\.m3u8(\?|#|$)/i.test(src)&&!mv.canPlayType("application/vnd.apple.mpegurl")){
+    loadHlsLib().then(()=>{if(curSrc!==src)return;if(window.Hls&&Hls.isSupported()){hls=new Hls();hls.loadSource(src);hls.attachMedia(mv);
+      hls.on(Hls.Events.ERROR,(_,d)=>{if(d&&d.fatal)videoFailed()})}else mv.src=src}).catch(()=>toast("Couldn't load the stream player. Check your internet."));
+  }else mv.src=src}
+function videoFailed(){if(kind==="url")toast("This link won't play here. The site may block playing its videos elsewhere. Try a direct .mp4 link, or Share screen from a computer.")}
+mv.addEventListener("error",videoFailed);
+const inPip=()=>!!(document.pictureInPictureElement||mv.webkitPresentationMode==="picture-in-picture");
+const pipOk=()=>!!(document.pictureInPictureEnabled||typeof mv.webkitSetPresentationMode==="function");
 function showStage(k){
-  $("#room").classList.toggle("has-video",!!k);
+  $("#room").classList.toggle("has-video",!!k);$("#stage").classList.toggle("show-pops",!!k&&S.chatHidden);
+  $("#pipBtn").hidden=!((k==="url"||k==="file")&&pipOk());
   $("#emptyStage").hidden=!!k;$("#ytHolder").hidden=k!=="yt";mv.hidden=!(k==="url"||k==="file");
 }
 function load(v,cb){
@@ -652,10 +677,10 @@ function load(v,cb){
     if(ytReady)go();else{ytQueue=go;loadYTApi()}
   }else if(v.kind==="url"){
     kind="url";showStage("url");if(yt&&yt.pauseVideo)yt.pauseVideo();
-    if(curSrc!==v.src){curSrc=v.src;mv.src=v.src;mv.addEventListener("loadedmetadata",()=>cb&&cb(),{once:true})}else cb&&cb();
+    if(curSrc!==v.src){curSrc=v.src;mv.addEventListener("loadedmetadata",()=>cb&&cb(),{once:true});setVideoSrc(v.src)}else cb&&cb();
   }else if(v.kind==="file"){
     kind="file";showStage("file");if(yt&&yt.pauseVideo)yt.pauseVideo();
-    if(localFileName!==v.src){curSrc=null;mv.removeAttribute("src");mv.load();
+    if(localFileName!==v.src){curSrc=null;killHls();mv.removeAttribute("src");mv.load();
       sys("Pick your own copy of \""+v.src+"\" with Use a file. It plays in sync once loaded.");toast("Pick your copy of "+v.src+" to play in sync.");return}
     cb&&cb();
   }
@@ -707,6 +732,7 @@ function pauseAll(){clearTimeout(S.startT);rate(1);S.suppressUntil=Date.now()+15
 function goTo(t){t=Math.max(0,t);if(S.shared&&S.shared.playing)startTogether(t);else{S.suppressUntil=Date.now()+1500;P.seek(t);share({time:t,playing:false})}}
 function localEvent(e){
   if(Date.now()<S.suppressUntil||!S.shared)return;
+  if(e&&e.type==="pause"&&!inPip()&&(document.visibilityState==="hidden"||Date.now()-(S.awayAt||0)<2000))return;
   const sh=S.shared,t=P.time(),pl=P.playing();
   if(pl&&!sh.playing)startTogether(t);
   else if(!pl&&sh.playing&&(!e||e.type!=="seeked"))pauseAll();
@@ -739,6 +765,30 @@ setInterval(()=>{
   S.lastLocalTick={t:P.time(),at:Date.now()};
 },1000);
 
+/* ---------- leaving and coming back to the app ---------- */
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="hidden"){S.awayAt=Date.now();return}
+  S.awayAt=0;if(S.es&&S.es.readyState===2){clearTimeout(S.retryT);connect()}
+  if(!kind||!S.shared)return;
+  const sh=S.shared;S.suppressUntil=Date.now()+1500;const e=expectedTime(sh);if(!near(e,1))P.seek(e);
+  if(sh.playing&&!P.playing()){P.play();toast("Welcome back. You're synced with everyone.")}
+});
+window.addEventListener("pagehide",()=>{S.awayAt=Date.now()});
+$("#moreBtn").addEventListener("click",()=>{const o=$("#room").classList.toggle("more-open");$("#moreBtn").setAttribute("aria-expanded",String(o));$("#moreBtn").textContent=o?"Fewer options ▴":"More options ▾"});
+$("#pipBtn").addEventListener("click",async()=>{
+  try{if(inPip()){if(document.exitPictureInPicture&&document.pictureInPictureElement)await document.exitPictureInPicture();else mv.webkitSetPresentationMode("inline")}
+      else if(mv.requestPictureInPicture)await mv.requestPictureInPicture();else mv.webkitSetPresentationMode("picture-in-picture")}
+  catch(e){toast("Pop-out isn't available on this device.")}
+});
+/* lock-screen and pop-out window buttons control the movie for everyone */
+try{
+  const ms=navigator.mediaSession;
+  ms.setActionHandler("play",()=>{if(canControl())startTogether(P.time())});
+  ms.setActionHandler("pause",()=>{if(kind)pauseAll()});
+  ms.setActionHandler("seekbackward",()=>skip(-10));ms.setActionHandler("seekforward",()=>skip(10));
+  try{ms.setActionHandler("enterpictureinpicture",async()=>{if((kind==="url"||kind==="file")&&mv.requestPictureInPicture)await mv.requestPictureInPicture()})}catch(e){}
+}catch(e){}
+
 /* ---------- clock sync with the server ---------- */
 let bestRtt=Infinity;
 async function syncClock(){
@@ -748,18 +798,27 @@ async function syncClock(){
 }
 [0,1500,4000].forEach(d=>setTimeout(syncClock,d));setInterval(()=>{bestRtt*=1.2;syncClock()},30000);
 
-$("#loadForm").addEventListener("submit",e=>{
-  e.preventDefault();const raw=$("#urlIn").value.trim();if(!raw)return;
-  const id=ytId(raw);
-  if(id){S.suppressUntil=Date.now()+3000;load({kind:"yt",src:id},()=>{setTimeout(()=>startTogether(0,{title:(yt.getVideoData&&yt.getVideoData().title)||"YouTube video"}),300)})}
-  else if(/^https?:\/\//i.test(raw)){S.suppressUntil=Date.now()+3000;load({kind:"url",src:raw},()=>startTogether(0,{title:raw.split("/").pop().split("?")[0]}));
-    mv.onerror=()=>toast("That link didn't play. Use a direct video link (.mp4 or .webm), or a YouTube link.")}
-  else{toast("Paste a full link starting with https://");return}
-  $("#urlIn").value="";
+const VIDEO_FILE=/\.(mp4|m4v|webm|ogv|ogg|mov|m3u8|mkv)$/i;
+async function resolveInput(raw){
+  raw=String(raw||"").trim();if(!raw){toast("Paste a link first.");return null}
+  const id=ytId(raw);if(id)return {kind:"yt",src:id};
+  if(!/^https?:\/\//i.test(raw)){toast("Paste a full link starting with https://");return null}
+  try{if(VIDEO_FILE.test(new URL(raw).pathname))return {kind:"url",src:raw}}catch(e){toast("That doesn't look like a link.");return null}
+  toast("Finding the video on that page…");
+  try{const r=await fetch("/resolve?url="+encodeURIComponent(raw),{cache:"no-store"});const j=await r.json();if(j.error){toast(j.error);return null}return j}
+  catch(e){toast("Couldn't check that link. Try again.");return null}
+}
+function playItem(it){S.suppressUntil=Date.now()+3000;
+  if(it.kind==="yt")load(it,()=>setTimeout(()=>startTogether(0,{title:it.title||(yt&&yt.getVideoData&&yt.getVideoData().title)||"YouTube video"}),300));
+  else load(it,()=>startTogether(0,{title:it.title||decodeURIComponent(it.src.split("/").pop().split("?")[0])||"Video"}));
+}
+$("#loadForm").addEventListener("submit",async e=>{
+  e.preventDefault();const btn=e.submitter||$("#loadForm button[type=submit]");btn.disabled=true;
+  try{const it=await resolveInput($("#urlIn").value);if(!it)return;$("#urlIn").value="";playItem(it)}finally{btn.disabled=false}
 });
 $("#fileIn").addEventListener("change",e=>{
   const f=e.target.files[0];if(!f)return;localFileName=f.name;curSrc=null;kind="file";showStage("file");if(yt&&yt.pauseVideo)yt.pauseVideo();
-  mv.src=URL.createObjectURL(f);
+  killHls();mv.src=URL.createObjectURL(f);
   mv.addEventListener("loadedmetadata",()=>{
     if(S.shared&&S.shared.kind==="file"&&S.shared.src===f.name){applyShared(S.shared)}
     else{P.seek(0);share({time:0,playing:false,title:f.name});toast("Ask your friends to pick the same file: "+f.name)}
@@ -845,8 +904,8 @@ setInterval(updateFsBar,500);updateFsBar();
 /* ---------- movie queue ---------- */
 S.queue=[];
 function parseLink(raw){raw=String(raw||"").trim();const id=ytId(raw);if(id)return {kind:"yt",src:id};if(/^https?:\/\//i.test(raw))return {kind:"url",src:raw,title:decodeURIComponent(raw.split("/").pop().split("?")[0]||"")};return null}
-$("#queueAddBtn").addEventListener("click",()=>{
-  const it=parseLink($("#urlIn").value);if(!it){toast("Paste a YouTube or video link first, then press Add to queue.");return}
+$("#queueAddBtn").addEventListener("click",async()=>{
+  const it=await resolveInput($("#urlIn").value);if(!it)return;
   post("queue",{action:"add",item:it});$("#urlIn").value="";toast("Added to the queue.");
 });
 function renderQueue(){
