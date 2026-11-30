@@ -66,8 +66,9 @@ button{cursor:pointer}
 .conn-bad .count::before{background:var(--off)}
 
 .body{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px max(16px,env(safe-area-inset-right)) 16px max(16px,env(safe-area-inset-left));min-height:0}
-.stage-col{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}
-.stage{position:relative;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:16/9;width:100%;max-height:calc(100vh - 230px);margin:0 auto}
+.stage-col{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.stage-col>*{flex:none}
+.stage{position:relative;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:16/9;width:100%;max-height:calc(100vh - 230px);margin:0 auto;flex:none}
 .stage>#ytHolder,.stage>video,.stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .stage video#mainVideo{object-fit:contain;background:#000}
 .empty-stage{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--muted);background:radial-gradient(circle at 50% 40%,#232846,#0E1020 70%)}
@@ -126,7 +127,8 @@ body.lock{overflow:hidden}
 .queue{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
 .queue h3{font-size:15px;margin-bottom:8px}
 .queue h3 span{color:var(--muted);font-weight:500}
-.queue ol{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;counter-reset:q}
+.q-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}.q-head h3{flex:1;margin:0!important}
+.queue ol{max-height:320px;overflow-y:auto;margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;counter-reset:q}
 .queue li{display:flex;align-items:center;gap:8px;background:var(--raise);border-radius:10px;padding:8px 10px;counter-increment:q}
 .queue li::before{content:counter(q);color:var(--muted);font-size:13px;width:18px;text-align:center;flex:none}
 .queue li .qt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
@@ -289,6 +291,10 @@ body.lock{overflow:hidden}
         <button class="btn ghost sm" type="button" id="moreBtn" aria-expanded="false">More options ▾</button>
       </div>
       <div class="now"><span id="nowText">Nothing playing yet.</span></div>
+      <section class="queue" id="queueBox" hidden>
+        <div class="q-head"><h3>Queue <span id="queueCount"></span></h3><button class="btn sm" type="button" id="qNext">Play next ⏭</button><button class="btn ghost sm" type="button" id="qClear">Clear</button></div>
+        <ol id="queueList"></ol>
+      </section>
       <section class="suggest" id="suggestBox" hidden>
         <div class="sg-head"><h3 id="sgTitle">Up next</h3><button class="btn ghost sm toggle" type="button" id="autoBtn" aria-pressed="true">Autoplay on</button><button class="sg-x" type="button" id="sgClose" aria-label="Close" hidden>✕</button></div>
         <ul class="sg-list" id="sgList"></ul>
@@ -303,10 +309,6 @@ body.lock{overflow:hidden}
         </span>
         <input type="file" id="subIn" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden>
       </div>
-      <section class="queue" id="queueBox" hidden>
-        <h3>Up next <span id="queueCount"></span></h3>
-        <ol id="queueList"></ol>
-      </section>
       <p class="help">Anyone in the room can play, pause or skip. It changes for everyone. Use headphones so the movie sound doesn't echo into your mic.</p>
     </div>
 
@@ -882,6 +884,19 @@ async function syncClock(){
 const VIDEO_FILE=/\.(mp4|m4v|webm|ogv|ogg|mov|m3u8|mkv)$/i;
 async function resolveInput(raw){
   raw=String(raw||"").trim();if(!raw){toast("Paste a link first.");return null}
+  const links=raw.match(/https?:\/\/[^\s]+?(?=https?:\/\/|\s|$)/g)||[];
+  if(links.length>1){   /* several links pasted at once: each becomes a video in order */
+    toast("Adding "+links.length+" videos…");const items=[];
+    for(const l of links.slice(0,100)){const it=await resolveInput(l);if(it&&it.kind!=="list")items.push(it);else if(it&&it.kind==="list")items.push(...it.items)}
+    return items.length?{kind:"list",items,title:items.length+" videos"}:null}
+  const list=(raw.match(/[?&]list=([\w-]{10,64})/)||[])[1];
+  if(list){   /* a YouTube playlist: bring in every episode */
+    toast("Opening the playlist…");
+    try{const j=await (await fetch("/yt/playlist?list="+list+"&v="+(ytId(raw)||""),{cache:"no-store"})).json();
+      if(j.items&&j.items.length)return {kind:"list",items:j.items.map(v=>({kind:"yt",src:v.id,title:v.title})),title:j.items.length+" videos"};
+      if(!ytId(raw)){toast(j.error||"Couldn't open that playlist.");return null}
+      toast("Couldn't open the whole playlist, playing this video.")}catch(e){if(!ytId(raw)){toast("Couldn't open that playlist.");return null}}
+  }
   const id=ytId(raw);if(id)return {kind:"yt",src:id};
   if(!/^https?:\/\//i.test(raw)){
     if(/^[\w-]+\.[a-z]{2,}(\/|$)/i.test(raw))return resolveInput("https://"+raw);   /* link pasted without https:// */
@@ -927,7 +942,7 @@ function onYtVideo(id){if(S.sg.mode==="search")return;if(S.sg.forId!==id){S.sg.i
 $("#sgList").addEventListener("click",e=>{
   const add=e.target.closest("button[data-q]"),li=e.target.closest("li[data-i]");if(!li)return;
   const v=S.sg.items[+(add?add.dataset.q:li.dataset.i)];if(!v)return;const it={kind:"yt",src:v.id,title:v.title};
-  if(add){post("queue",{action:"add",item:it});toast("Added to the queue.");return}
+  if(add){const auto=idle()&&!locked();post("queue",{action:"addMany",items:[it],autostart:auto});toast(auto?"Playing now.":"Added to the queue.");return}
   if(locked()){lockedMsg();return}
   if(S.sg.mode==="search"){S.sg={mode:null,items:[],forId:null};renderSuggest()}
   playItem(it);$("#stage").scrollIntoView({behavior:"smooth",block:"start"});
@@ -940,7 +955,9 @@ function playItem(it){S.suppressUntil=Date.now()+3000;
 }
 $("#loadForm").addEventListener("submit",async e=>{
   e.preventDefault();if(locked()){lockedMsg();return}const btn=e.submitter||$("#loadForm button[type=submit]");btn.disabled=true;
-  try{const it=await resolveInput($("#urlIn").value);if(!it)return;$("#urlIn").value="";playItem(it)}finally{btn.disabled=false}
+  try{const it=await resolveInput($("#urlIn").value);if(!it)return;$("#urlIn").value="";
+    if(it.kind==="list"){playItem(it.items[0]);if(it.items.length>1){post("queue",{action:"addMany",items:it.items.slice(1),front:true});toast("Playing the first one. The other "+(it.items.length-1)+" are next in the queue.")}}
+    else playItem(it)}finally{btn.disabled=false}
 });
 $("#fileIn").addEventListener("change",e=>{
   const f=e.target.files[0];if(!f)return;localFileName=f.name;curSrc=null;kind="file";showStage("file");if(yt&&yt.pauseVideo)yt.pauseVideo();
@@ -1036,10 +1053,17 @@ setInterval(updateFsBar,500);updateFsBar();
 /* ---------- movie queue ---------- */
 S.queue=[];
 function parseLink(raw){raw=String(raw||"").trim();const id=ytId(raw);if(id)return {kind:"yt",src:id};if(/^https?:\/\//i.test(raw))return {kind:"url",src:raw,title:decodeURIComponent(raw.split("/").pop().split("?")[0]||"")};return null}
+function idle(){try{return !kind||(kind==="yt"?(yt&&yt.getPlayerState&&yt.getPlayerState()===0):mv.ended)||(kind==="file"&&!localFileName)}catch(e){return !kind}}
 $("#queueAddBtn").addEventListener("click",async()=>{
-  const it=await resolveInput($("#urlIn").value);if(!it)return;
-  post("queue",{action:"add",item:it});$("#urlIn").value="";toast("Added to the queue.");
+  const btn=$("#queueAddBtn");btn.disabled=true;
+  try{const it=await resolveInput($("#urlIn").value);if(!it)return;$("#urlIn").value="";
+    const auto=idle()&&!locked(),items=it.kind==="list"?it.items:[it];
+    post("queue",{action:"addMany",items,autostart:auto});
+    toast(auto?(items.length>1?"Playing now. "+(items.length-1)+" more in the queue.":"Playing now."):(items.length>1?items.length+" videos added to the queue.":"Added to the queue."));
+  }finally{btn.disabled=false}
 });
+$("#qNext").addEventListener("click",()=>{const q=S.queue||[];if(!q.length)return;if(locked()){lockedMsg();return}post("queue",{action:"play",id:q[0].id})});
+$("#qClear").addEventListener("click",()=>{if(locked()){lockedMsg();return}if(confirm("Remove everything from the queue?"))post("queue",{action:"clear"})});
 function renderQueue(){
   const q=S.queue||[],box=$("#queueBox");box.hidden=!q.length;$("#queueCount").textContent=q.length?"("+q.length+")":"";
   $("#queueList").innerHTML=q.map((it,i)=>`<li data-id="${esc(it.id)}"><span class="qt" title="${esc(it.title||it.src)}">${esc(it.title||(it.kind==="yt"?"YouTube video":it.src))}</span>
