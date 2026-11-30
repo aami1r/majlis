@@ -189,6 +189,59 @@ async function resolveLink(raw) {
   return { error: "No playable video found on that page. Sites like Netflix or Shahid lock their videos, so use Share screen from a computer for those." };
 }
 
+
+// ----- YouTube search and "up next" suggestions (free, no API key) -----
+// Reads the same data YouTube's own pages use. If YouTube ever blocks this, the app simply hides the lists.
+const YT_HEADERS = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36", "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+cb; SOCS=CAI" };
+const ytCache = new Map();
+const ytText = (t) => !t ? "" : typeof t === "string" ? t : t.simpleText || t.content || (t.runs || []).map((x) => x.text).join("") || "";
+function ytCollect(data, skip, max = 20) {
+  const out = [], seen = new Set(skip ? [skip] : []);
+  (function walk(o, d) {
+    if (!o || typeof o !== "object" || out.length >= max || d > 60) return;
+    if (Array.isArray(o)) { for (const x of o) walk(x, d + 1); return; }
+    const r = o.videoRenderer || o.compactVideoRenderer || o.gridVideoRenderer;
+    if (r && /^[\w-]{11}$/.test(r.videoId || "") && !seen.has(r.videoId) && !r.upcomingEventData) {
+      const title = ytText(r.title);
+      if (title) { seen.add(r.videoId); out.push({ id: r.videoId, title, channel: ytText(r.ownerText || r.shortBylineText || r.longBylineText), len: ytText(r.lengthText) }); }
+    }
+    const l = o.lockupViewModel;
+    if (l && /^[\w-]{11}$/.test(l.contentId || "") && /VIDEO/.test(l.contentType || "") && !seen.has(l.contentId)) {
+      const md = l.metadata && l.metadata.lockupMetadataViewModel;
+      const title = md && ytText(md.title);
+      let channel = "";
+      try { channel = ytText(md.metadata.contentMetadataViewModel.metadataRows[0].metadataParts[0].text); } catch {}
+      if (title) { seen.add(l.contentId); out.push({ id: l.contentId, title, channel, len: "" }); }
+    }
+    for (const k in o) walk(o[k], d + 1);
+  })(data, 0);
+  return out;
+}
+async function ytData(url) {
+  const hit = ytCache.get(url);
+  if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.data;
+  const r = await fetch(url, { headers: YT_HEADERS, redirect: "follow", signal: AbortSignal.timeout(9000) });
+  if (!r.ok) throw new Error("status " + r.status);
+  const html = await r.text();
+  const m = html.match(/ytInitialData"?\]?\s*=\s*(\{.+?\})\s*;\s*<\/script>/s) || html.match(/ytInitialData"?\]?\s*=\s*(\{.+?\})\s*;/s);
+  if (!m) throw new Error("no data");
+  const data = JSON.parse(m[1]);
+  ytCache.set(url, { at: Date.now(), data });
+  if (ytCache.size > 300) ytCache.delete(ytCache.keys().next().value);
+  return data;
+}
+async function ytSuggest(kind, value) {
+  try {
+    if (kind === "related") {
+      if (!/^[\w-]{11}$/.test(value || "")) return { items: [] };
+      return { items: ytCollect(await ytData("https://www.youtube.com/watch?v=" + value + "&hl=en"), value, 15) };
+    }
+    const q = String(value || "").trim().slice(0, 150);
+    if (!q) return { items: [] };
+    return { items: ytCollect(await ytData("https://www.youtube.com/results?hl=en&search_query=" + encodeURIComponent(q)), null, 20) };
+  } catch (e) { return { items: [], error: "YouTube didn't answer right now." }; }
+}
+
 // ----- install as an app on phones and computers (icons are embedded so the project stays 2 files) -----
 const ICONS = {
   "/icon-192.png": Buffer.from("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", "base64"),
@@ -260,7 +313,7 @@ const server = http.createServer(async (req, res) => {
     const others = peerList(r);
     r.peers.set(id, peer);
     if (!r.host || !r.peers.has(r.host)) r.host = id;
-    send(res, "welcome", { host: r.host, fresh: !old, you: id, peers: others, video: r.video, queue: r.queue, subs: r.subs, chat: r.chat.slice(-50), serverTime: Date.now(), ice: iceServers() });
+    send(res, "welcome", { host: r.host, lock: !!r.lock, fresh: !old, you: id, peers: others, video: r.video, queue: r.queue, subs: r.subs, chat: r.chat.slice(-50), serverTime: Date.now(), ice: iceServers() });
     if (!old) broadcast(r, "join", { id, name, media: peer.media }, id);
 
     const ping = setInterval(() => res.write(": ping\n\n"), 20000);
@@ -290,7 +343,14 @@ const server = http.createServer(async (req, res) => {
     const out = { from, type: msg.type, data: msg.data, serverTime: Date.now() };
 
     let seq = null;
-    if (msg.type === "video" && msg.data && typeof msg.data === "object") {
+    const hostOnly = r.lock && from !== r.host;
+    if (msg.type === "lock") {
+      if (from !== r.host) { res.writeHead(403).end(); return; }
+      r.lock = !!(msg.data && msg.data.on);
+      out.data = { on: r.lock, by: me.name };
+    } else if (msg.type === "video" && hostOnly) {
+      res.writeHead(403).end(); return;
+    } else if (msg.type === "video" && msg.data && typeof msg.data === "object") {
       r.video = { ...msg.data, by: me.name, serverTime: out.serverTime, seq: (seq = ++r.seq) };
       delete r.video.note; r.autoPaused = false;
       out.data = r.video;
@@ -337,6 +397,8 @@ const server = http.createServer(async (req, res) => {
       } else if (d.action === "up") {
         const i = r.queue.findIndex((x) => x.id === d.id);
         if (i > 0) [r.queue[i - 1], r.queue[i]] = [r.queue[i], r.queue[i - 1]];
+      } else if (d.action === "play" && hostOnly) {
+        res.writeHead(403).end(); return;
       } else if (d.action === "play") {
         const i = r.queue.findIndex((x) => x.id === d.id);
         if (i < 0) { res.writeHead(404).end(); return; }
@@ -374,6 +436,11 @@ const server = http.createServer(async (req, res) => {
   if (ICONS[p]) { res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" }).end(ICONS[p]); return; }
   if (p === "/manifest.webmanifest") { res.writeHead(200, { "Content-Type": "application/manifest+json" }).end(MANIFEST); return; }
   if (p === "/sw.js") { res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-cache" }).end(SW); return; }
+  if (p === "/yt/related" || p === "/yt/search") {
+    const out = await ytSuggest(p === "/yt/related" ? "related" : "search", url.searchParams.get(p === "/yt/related" ? "id" : "q"));
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(out));
+    return;
+  }
   if (p === "/resolve") {
     const out = await resolveLink(url.searchParams.get("url"));
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(out));
