@@ -85,6 +85,7 @@ body.lock{overflow:hidden}
 .stage.is-fs .fs-pops{display:flex;position:absolute;inset-inline-start:max(16px,env(safe-area-inset-left));bottom:calc(84px + env(safe-area-inset-bottom));flex-direction:column;gap:8px;max-width:min(420px,80%);z-index:5;pointer-events:none}
 .stage.show-pops .fs-pops{display:flex;position:absolute;inset-inline-start:12px;bottom:12px;flex-direction:column;gap:6px;max-width:80%;z-index:5;pointer-events:none}
 .stage.show-pops .pop{font-size:13px;padding:6px 10px}
+.tile.is-host .nm b::after{content:" 👑"}
 .pop{background:rgb(20 23 42 / .88);border:1px solid var(--line);color:var(--ink);padding:9px 14px;border-radius:14px;font-size:15px;line-height:1.35;overflow-wrap:anywhere;box-shadow:0 6px 20px rgb(0 0 0 / .4);animation:popin .25s ease-out;transition:opacity .5s}
 .pop b{color:var(--accent);margin-inline-end:6px}
 .pop.sys{font-size:13px;color:var(--muted)}
@@ -232,7 +233,7 @@ body.lock{overflow:hidden}
     <div class="stage-col">
       <div class="stage" id="stage">
         <div id="ytHolder" hidden><div id="yt"></div></div>
-        <video id="mainVideo" playsinline controls controlslist="nofullscreen" autopictureinpicture x-webkit-airplay="allow" hidden></video>
+        <video id="mainVideo" preload="auto" playsinline controls controlslist="nofullscreen" autopictureinpicture x-webkit-airplay="allow" hidden></video>
         <video class="screen-big" id="bigView" playsinline autoplay hidden></video>
         <span class="stage-tag" id="stageTag" hidden></span>
         <div class="empty-stage" id="emptyStage"><div><h2>Pick something to watch</h2><p>Paste a YouTube link or a video link below. Everyone in the room will see it.</p></div></div>
@@ -414,6 +415,7 @@ function onWelcome(d){
   }else{
     d.peers.forEach(p=>{if(!S.peers.has(p.id)){ensurePeer(p.id,p.name,p.media);call(p.id)}});
   }
+  S.host=d.host||S.host;renderHost();
   S.queue=d.queue||[];renderQueue();S.subs=d.subs||null;
   if(d.video)applyShared(d.video);
   else if(S.shared&&kind)setTimeout(()=>share(),800); /* server restarted: give the room our current video back */
@@ -423,6 +425,9 @@ function onMsg(m){
   const p=S.peers.get(m.from);
   if(m.type==="signal")onSignal(m.from,m.data);
   else if(m.type==="video")applyShared(m.data,true);
+  else if(m.type==="pos")onHostPos(m.data);
+  else if(m.type==="host"){const was=S.host;S.host=m.data.id;renderHost();if(was&&was!==S.host){const n=isHost()?"You are":(S.peers.get(S.host)||{}).name+" is";sys(n+" now the host 👑");pop("",n+" now the host 👑",true)}}
+  else if(m.type==="away"&&p){const t=p.name+(m.data.on?" stepped out of the app":" is back");sys(t);pop("",t,true)}
   else if(m.type==="chat")chatLine(m.data.name,m.data.text);
   else if(m.type==="react")floatReact(m.data.e);
   else if(m.type==="queue"){S.queue=m.data||[];renderQueue()}
@@ -433,7 +438,7 @@ function onMsg(m){
 /* ---------- WebRTC (mesh: each person connects to each other person) ---------- */
 function ensurePeer(id,name,media){
   if(S.peers.has(id))return S.peers.get(id);
-  const p={name,media:media||{},pc:null,pending:[],vol:1};S.peers.set(id,p);addTile(id,name);updatePeerTile(id);updateCount();return p;
+  const p={name,media:media||{},pc:null,pending:[],vol:1};S.peers.set(id,p);addTile(id,name);updatePeerTile(id);updateCount();renderHost();return p;
 }
 function newPC(id){
   const p=S.peers.get(id);
@@ -549,6 +554,8 @@ function addTile(id,name,me){
     el.querySelector(".expand").addEventListener("click",()=>toggleBig(id));
   }
 }
+function renderHost(){document.querySelectorAll(".tile").forEach(t=>t.classList.toggle("is-host",!!S.host&&(t.dataset.id==="me"?S.id:t.dataset.id)===S.host))}
+const isHost=()=>!!S.host&&S.host===S.id;
 function updatePeerTile(id){
   const p=S.peers.get(id);if(!p||!p.tile)return;
   const showVid=!!(p.media.cam||p.media.screen);
@@ -699,6 +706,7 @@ function schedulePlay(v){
 }
 function applyShared(v,announce){
   const prev=S.shared;S.shared=v;clearTimeout(S.startT);
+  if(announce&&v.note){sys(v.note);pop("",v.note,true);toast(v.note);announce=false}
   if(announce&&(!prev||prev.src!==v.src)){sys(v.by+" started a new video");pop("",v.by+" started a new video",true)}
   else if(announce&&prev&&prev.playing!==v.playing){const t=v.by+(v.playing?" pressed play":" paused");sys(t);pop("",t,true)}
   $("#nowText").innerHTML=`<b>${esc(v.title||v.src)}</b> · ${v.playing?"playing":"paused"} · last control by ${esc(v.by||"")}`;
@@ -715,8 +723,8 @@ function share(extra){
   if(!kind)return;
   const v=Object.assign({kind,src:kind==="file"?localFileName:curSrc,title:S.shared&&S.shared.src===(kind==="file"?localFileName:curSrc)?S.shared.title:null,time:P.time(),playing:P.playing()},extra||{});
   if(!v.playing)delete v.startAt;
-  S.shared=Object.assign({},v,{serverTime:now(),by:S.name});
-  post("video",v);
+  const mine=S.shared=Object.assign({},v,{serverTime:now(),by:S.name});
+  post("video",v).then(r=>{const q=r&&r.headers&&r.headers.get("X-Seq");if(q&&S.shared===mine)mine.seq=Number(q)});
   $("#nowText").innerHTML=`<b>${esc(v.title||v.src)}</b> · ${v.playing?"playing":"paused"} · last control by you`;
   return S.shared;
 }
@@ -752,21 +760,49 @@ setInterval(()=>{
     const moved=Math.abs(t-(S.lastLocalTick.t+(sh.playing?(Date.now()-S.lastLocalTick.at)/1000:0)))>2.5;
     if(moved){goTo(t);S.lastLocalTick={t:P.time(),at:Date.now()};return}
   }
+  if(isHost()){rate(1);S.lastLocalTick={t:P.time(),at:Date.now()};return}
   if(sh.playing&&P.playing()){
     const diff=exp-t;
     if(kind==="yt"){
-      if(Math.abs(diff)>1.2&&Date.now()-(S.lastFix||0)>5000){S.lastFix=Date.now();S.suppressUntil=Date.now()+1200;P.seek(exp)}
+      if(Math.abs(diff)>1.2&&Date.now()-(S.lastFix||0)>5000){
+        if(diff>4&&S.lastFix&&Date.now()-S.lastFix<11000&&!S.waitSent){S.waitSent=true;S.lastFix=0;post("wait",{on:true});return}
+        S.lastFix=Date.now();S.suppressUntil=Date.now()+1200;P.seek(exp)}
     }else{
-      if(Math.abs(diff)>3){S.suppressUntil=Date.now()+1200;rate(1);P.seek(exp)}
-      else if(Math.abs(diff)>0.25)rate(diff>0?1.1:0.9);   /* catch up or ease back smoothly, no jump */
+      if(Math.abs(diff)>3){
+        /* still far behind soon after a jump: my internet can't keep up, so pause everyone until I've loaded */
+        if(diff>0&&S.lastBigFix&&Date.now()-S.lastBigFix<9000&&!S.waitSent){S.waitSent=true;S.lastBigFix=0;post("wait",{on:true});return}
+        S.lastBigFix=Date.now();S.suppressUntil=Date.now()+1200;rate(1);P.seek(exp)}
+      else if(Math.abs(diff)>0.25){rate(diff>0?1.1:0.9);if(Math.abs(diff)<1)S.lastBigFix=0}   /* catch up or ease back smoothly, no jump */
       else rate(1);
     }
   }else rate(1);
   S.lastLocalTick={t:P.time(),at:Date.now()};
 },1000);
 
+/* ---------- everyone follows the host's player ---------- */
+function buffering(){try{return kind==="yt"?(yt&&yt.getPlayerState&&yt.getPlayerState()===3):(!mv.paused&&(mv.readyState<3||mv.seeking)&&!!mv.currentSrc)}catch(e){return false}}
+function readyToPlay(){try{if(kind==="yt"){const d=yt.getDuration(),f=yt.getVideoLoadedFraction();return !d||f>=0.999||f*d>P.time()+4}const t=mv.currentTime,b=mv.buffered;for(let i=0;i<b.length;i++)if(b.start(i)<=t+0.5&&(b.end(i)>=t+4||b.end(i)>=(mv.duration||1e9)-0.5))return true;return false}catch(e){return true}}
+setInterval(()=>{   /* host: tell everyone where the movie really is */
+  const sh=S.shared;if(!isHost()||!kind||!sh||!sh.playing||sh.seq==null||document.visibilityState==="hidden"&&!inPip())return;
+  if(!P.playing()||buffering()||Date.now()<S.suppressUntil||(sh.startAt&&now()<sh.startAt+1500))return;
+  const t=P.time();Object.assign(sh,{time:t,serverTime:now(),startAt:null});
+  post("pos",{time:t,at:now(),seq:sh.seq,src:sh.src});
+},2000);
+function onHostPos(d){
+  const sh=S.shared;if(isHost()||!sh||!sh.playing||d.seq!==sh.seq)return;
+  S.shared=Object.assign({},sh,{time:d.time,serverTime:d.at,startAt:null});
+}
+let stuckSince=0;S.waitSent=false;
+setInterval(()=>{   /* if my video is stuck loading, pause everyone until it catches up */
+  const sh=S.shared;if(!kind||!sh){stuckSince=0;return}
+  if(S.waitSent){if(!sh.playing&&readyToPlay()||sh.playing&&!buffering()){S.waitSent=false;post("wait",{on:false})}return}
+  if(sh.playing&&buffering()&&!(sh.startAt&&now()<sh.startAt+1500)){if(!stuckSince)stuckSince=Date.now();if(Date.now()-stuckSince>2500){S.waitSent=true;stuckSince=0;post("wait",{on:true})}}
+  else stuckSince=0;
+},500);
+
 /* ---------- leaving and coming back to the app ---------- */
 document.addEventListener("visibilitychange",()=>{
+  if(S.room&&S.welcomed)try{fetch("/send",{method:"POST",keepalive:true,headers:{"Content-Type":"application/json"},body:JSON.stringify({room:S.room,from:S.id,type:"away",data:{on:document.visibilityState==="hidden"}})})}catch(e){}
   if(document.visibilityState==="hidden"){S.awayAt=Date.now();return}
   S.awayAt=0;if(S.es&&S.es.readyState===2){clearTimeout(S.retryT);connect()}
   if(!kind||!S.shared)return;
