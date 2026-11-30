@@ -56,9 +56,34 @@ function iceServers() {
 const rooms = new Map();
 
 function room(code) {
-  if (!rooms.has(code)) rooms.set(code, { peers: new Map(), video: null, chat: [], queue: [], subs: null });
+  if (!rooms.has(code)) rooms.set(code, { peers: new Map(), video: null, chat: [], queue: [], subs: null, host: null, seq: 0, waiting: new Map(), autoPaused: false });
   return rooms.get(code);
 }
+// ----- one shared timeline for the room -----
+// The host's player is the reference everyone follows. The server pauses the room when someone leaves
+// or is stuck loading, and starts it again for everyone once they're ready.
+function expectedNow(v) { if (!v.playing) return v.time || 0; const base = v.startAt || v.serverTime; return (v.time || 0) + Math.max(0, Date.now() - base) / 1000; }
+function roomVideo(r, patch) {
+  const t = Date.now();
+  r.video = Object.assign({}, r.video, patch, { serverTime: t, seq: ++r.seq });
+  if (!r.video.playing) delete r.video.startAt;
+  broadcast(r, "msg", { from: "server", type: "video", data: r.video, serverTime: t });
+}
+function serverPause(r, note) { if (r.video && r.video.playing) roomVideo(r, { time: expectedNow(r.video), playing: false, by: "Majlis", note }); }
+function serverResume(r, note) { if (r.video && !r.video.playing) roomVideo(r, { playing: true, startAt: Date.now() + 1500, by: "Majlis", note }); }
+function maybeResume(r) { if (r.autoPaused && r.waiting.size === 0) { r.autoPaused = false; serverResume(r, "Everyone's ready ▶"); } }
+function pickHost(r) {
+  if (r.host && r.peers.has(r.host)) return;
+  r.host = r.peers.size ? r.peers.keys().next().value : null;
+  if (r.host) broadcast(r, "msg", { from: "server", type: "host", data: { id: r.host }, serverTime: Date.now() });
+}
+setInterval(() => {
+  for (const r of rooms.values()) {
+    for (const [id, at] of r.waiting) if (Date.now() - at > 20000) r.waiting.delete(id);   // don't wait forever for one person
+    maybeResume(r);
+  }
+}, 5000);
+
 function send(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
@@ -234,7 +259,8 @@ const server = http.createServer(async (req, res) => {
     const peer = { name, res, media: { mic: false, cam: false, screen: false } };
     const others = peerList(r);
     r.peers.set(id, peer);
-    send(res, "welcome", { fresh: !old, you: id, peers: others, video: r.video, queue: r.queue, subs: r.subs, chat: r.chat.slice(-50), serverTime: Date.now(), ice: iceServers() });
+    if (!r.host || !r.peers.has(r.host)) r.host = id;
+    send(res, "welcome", { host: r.host, fresh: !old, you: id, peers: others, video: r.video, queue: r.queue, subs: r.subs, chat: r.chat.slice(-50), serverTime: Date.now(), ice: iceServers() });
     if (!old) broadcast(r, "join", { id, name, media: peer.media }, id);
 
     const ping = setInterval(() => res.write(": ping\n\n"), 20000);
@@ -243,6 +269,10 @@ const server = http.createServer(async (req, res) => {
       if (r.peers.get(id) === peer) {
         r.peers.delete(id);
         broadcast(r, "leave", { id });
+        pickHost(r);
+        if (r.waiting.delete(id)) maybeResume(r);
+        // Someone left mid-movie: pause for everyone (unless they come straight back).
+        setTimeout(() => { if (!r.peers.has(id) && r.peers.size) serverPause(r, name + " left, so the movie paused. Press Play to continue."); }, 4000);
         if (r.peers.size === 0) setTimeout(() => { if (r.peers.size === 0) rooms.delete(code); }, 10 * 60 * 1000);
       }
     });
@@ -259,9 +289,27 @@ const server = http.createServer(async (req, res) => {
     const me = r.peers.get(from);
     const out = { from, type: msg.type, data: msg.data, serverTime: Date.now() };
 
+    let seq = null;
     if (msg.type === "video" && msg.data && typeof msg.data === "object") {
-      r.video = { ...msg.data, by: me.name, serverTime: out.serverTime };
+      r.video = { ...msg.data, by: me.name, serverTime: out.serverTime, seq: (seq = ++r.seq) };
+      delete r.video.note; r.autoPaused = false;
       out.data = r.video;
+    } else if (msg.type === "pos") {
+      // The host's player reports where it really is; everyone else lines up to it.
+      const d = msg.data || {};
+      if (from === r.host && r.video && r.video.playing && d.seq === r.video.seq && d.src === r.video.src && isFinite(d.time)) {
+        r.video.time = Number(d.time); delete r.video.startAt;
+        r.video.serverTime = isFinite(d.at) && Math.abs(Number(d.at) - Date.now()) < 5000 ? Number(d.at) : Date.now();
+        broadcast(r, "msg", { from, type: "pos", data: { time: r.video.time, at: r.video.serverTime, seq: r.video.seq }, serverTime: Date.now() }, from);
+      }
+      res.writeHead(204).end(); return;
+    } else if (msg.type === "wait") {
+      // Someone's video is stuck loading: pause everyone until they catch up.
+      if (msg.data && msg.data.on) {
+        r.waiting.set(from, Date.now());
+        if (r.video && r.video.playing && Date.now() > (r.video.startAt || 0) + 1000) { serverPause(r, "Waiting for " + me.name + "'s video to load…"); r.autoPaused = true; }
+      } else if (r.waiting.delete(from)) maybeResume(r);
+      res.writeHead(204).end(); return;
     } else if (msg.type === "chat") {
       const text = String(msg.data && msg.data.text || "").slice(0, 500);
       if (!text.trim()) { res.writeHead(204).end(); return; }
@@ -307,6 +355,8 @@ const server = http.createServer(async (req, res) => {
         broadcast(r, "msg", queueMsg(r));
       }
       res.writeHead(204).end(); return;
+    } else if (msg.type === "away") {
+      out.data = { on: !!(msg.data && msg.data.on) };
     } else if (msg.type !== "signal" && msg.type !== "react") {
       res.writeHead(400).end(); return;
     }
@@ -317,7 +367,7 @@ const server = http.createServer(async (req, res) => {
     } else {
       broadcast(r, "msg", out, msg.type === "chat" || msg.type === "react" ? null : from);
     }
-    res.writeHead(204).end();
+    res.writeHead(204, seq ? { "X-Seq": String(seq) } : {}).end();
     return;
   }
 
