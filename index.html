@@ -72,6 +72,7 @@ button{cursor:pointer}
 .stage video#mainVideo{object-fit:contain;background:#000}
 .empty-stage{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--muted);background:radial-gradient(circle at 50% 40%,#232846,#0E1020 70%)}
 .empty-stage h2{color:var(--ink);font-size:22px;margin-bottom:6px}
+.yt-hint{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:8;pointer-events:none;background:var(--accent);color:var(--accent-ink);font-weight:600;font-size:14px;padding:8px 14px;border-radius:999px;box-shadow:0 4px 16px rgb(0 0 0 / .4);white-space:nowrap}
 .tap-sync{position:absolute;inset:0;display:grid;place-items:center;background:rgb(10 12 24 / .7)}
 .screen-big{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
 .stage-tag{position:absolute;top:10px;inset-inline-start:10px;background:rgb(0 0 0 / .6);padding:4px 10px;border-radius:999px;font-size:12px}
@@ -243,6 +244,7 @@ body.lock{overflow:hidden}
           <button class="fs-ic" type="button" id="fsReact" aria-label="Send a laugh">😂</button>
           <button class="fs-ic" type="button" id="fsExit" aria-label="Exit full screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button>
         </div>
+        <div class="yt-hint" id="ytHint" hidden>Tap ▶ on the video to start</div>
         <div class="tap-sync" id="tapSync" hidden><button class="btn" type="button" id="tapSyncBtn">Tap to join the playback</button></div>
       </div>
       <form class="loader" id="loadForm">
@@ -616,13 +618,18 @@ function floatReact(e){const s=document.createElement("div");s.className="float-
 let yt=null,ytReady=false,ytQueue=null,kind=null,curSrc=null,localFileName=null;
 const mv=$("#mainVideo");
 window.onYouTubeIframeAPIReady=()=>{ytReady=true;if(ytQueue){const q=ytQueue;ytQueue=null;q()}};
-function loadYTApi(){if(loadYTApi.done)return;loadYTApi.done=true;const s=document.createElement("script");s.src="https://www.youtube.com/iframe_api";document.head.appendChild(s)}
+function loadYTApi(){if(loadYTApi.done)return;loadYTApi.done=true;const s=document.createElement("script");s.src="https://www.youtube.com/iframe_api";
+  const fail=()=>{if(ytReady)return;loadYTApi.done=false;s.remove();toast("YouTube didn't load. Check your internet and press Play for everyone again.")};
+  s.onerror=fail;setTimeout(fail,12000);document.head.appendChild(s)}
+function ytError(c){$("#ytHint").hidden=true;
+  const m={2:"That YouTube link looks wrong. Copy it again from the Share button.",5:"This video can't play on this device. Try another video.",100:"This video was removed or is private.",101:"The owner of this video doesn't allow it on other sites. Try another video.",150:"The owner of this video doesn't allow it on other sites. Try another video.",153:"YouTube refused to load this video here. Try opening the room in Safari or Chrome."};
+  const t=m[c]||("YouTube couldn't play this video (error "+c+"). Try another one.");toast(t);sys(t)}
 function ytId(u){const m=String(u).match(/(?:youtu\.be\/|v=|\/embed\/|\/shorts\/|\/live\/)([A-Za-z0-9_-]{11})/);return m?m[1]:(/^[A-Za-z0-9_-]{11}$/.test(u)?u:null)}
 
 const P={
   time(){return kind==="yt"?(yt&&yt.getCurrentTime?yt.getCurrentTime():0):mv.currentTime||0},
   playing(){return kind==="yt"?(yt&&yt.getPlayerState&&yt.getPlayerState()===1):!mv.paused},
-  play(){if(kind==="yt"){yt&&yt.playVideo();setTimeout(()=>{if(S.shared&&S.shared.playing&&yt&&yt.getPlayerState()!==1&&yt.getPlayerState()!==3)$("#tapSync").hidden=false},1800)}
+  play(){if(kind==="yt"){yt&&yt.playVideo&&yt.playVideo();setTimeout(()=>{if(S.shared&&S.shared.playing&&yt&&yt.getPlayerState&&yt.getPlayerState()!==1)$("#ytHint").hidden=false},2000)}
     else mv.play().catch(()=>{$("#tapSync").hidden=false})},
   pause(){if(kind==="yt")yt&&yt.pauseVideo();else mv.pause()},
   seek(t){if(kind==="yt")yt&&yt.seekTo(t,true);else{try{mv.currentTime=t}catch(e){}}}
@@ -637,9 +644,10 @@ function load(v,cb){
     const go=()=>{
       if(yt){if(curSrc!==v.src){yt.cueVideoById(v.src);curSrc=v.src;cb&&setTimeout(cb,400)}else cb&&cb();return}
       curSrc=v.src;
-      yt=new YT.Player("yt",{videoId:v.src,playerVars:{playsinline:1,rel:0,modestbranding:1,fs:0},events:{
+      yt=new YT.Player("yt",{videoId:v.src,playerVars:{playsinline:1,rel:0,modestbranding:1,fs:0,origin:location.origin},events:{
         onReady:()=>cb&&cb(),
-        onStateChange:e=>{if(e.data===1||e.data===2)localEvent({type:e.data===1?"play":"pause"});if(e.data===0)videoEnded()}}});
+        onError:e=>ytError(e.data),
+        onStateChange:e=>{if(e.data===1)$("#ytHint").hidden=true;if(e.data===1||e.data===2)localEvent({type:e.data===1?"play":"pause"});if(e.data===0)videoEnded()}}});
     };
     if(ytReady)go();else{ytQueue=go;loadYTApi()}
   }else if(v.kind==="url"){
