@@ -12,7 +12,8 @@ Watch the same video at the same moment with friends anywhere, and talk with voi
   - Direct video links (`.mp4`, `.webm`, `.m3u8` streams) and web pages that have a video inside
   - A video file on your device: everyone picks their own copy of the same file
   - Anything else (Netflix, Shahid and other locked apps): use **Share screen** from a computer
-- **Queue and Watch again:** line up videos with **Add to queue**; your last links show as **Watch again** buttons.
+- **Whole playlists and series:** paste a YouTube playlist link (or several links at once) and every episode goes into the queue in order, then plays one after another for everyone.
+- **Queue and Watch again:** **Add to queue** starts straight away if nothing is playing; otherwise it plays next. **Play next ⏭** skips ahead, **Clear** empties it. Your last links show as **Watch again** buttons.
 - **Watching on a phone:** turn the phone sideways for full screen. **Pop out video** keeps a video link or file playing in a small window when you leave the app. Leaving the app doesn't pause anyone; coming back puts you at the right moment.
 - **Talk during the movie:** mic, camera, speaker, a volume slider per person. **Quieter when friends talk** lowers the movie while someone speaks.
 - **Chat and reactions** float over the video, plus "joined", "left" and "stepped out of the app" notes.
@@ -54,4 +55,5 @@ node server.js
 Open http://localhost:3000. There are no packages to install.
  
 Optional settings: `PORT` (default 3000), `MAX_PEERS` (default 8).
+ 
  
