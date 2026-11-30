@@ -131,9 +131,8 @@ async function fillTitle(r, item) {
   } catch {}
 }
 function startItem(r, item, by) {
-  const t = Date.now();
-  r.video = { kind: item.kind, src: item.src, title: item.title, time: 0, playing: true, startAt: t + 2500, by, serverTime: t };
-  broadcast(r, "msg", { from: "server", type: "video", data: r.video, serverTime: t });
+  r.video = null; r.autoPaused = false; r.waiting.clear();
+  roomVideo(r, { kind: item.kind, src: item.src, title: item.title, time: 0, playing: true, startAt: Date.now() + 2500, by });
 }
 const queueMsg = (r) => ({ from: "server", type: "queue", data: r.queue, serverTime: Date.now() });
 
@@ -200,7 +199,7 @@ function ytCollect(data, skip, max = 20) {
   (function walk(o, d) {
     if (!o || typeof o !== "object" || out.length >= max || d > 60) return;
     if (Array.isArray(o)) { for (const x of o) walk(x, d + 1); return; }
-    const r = o.videoRenderer || o.compactVideoRenderer || o.gridVideoRenderer;
+    const r = o.videoRenderer || o.compactVideoRenderer || o.gridVideoRenderer || o.playlistVideoRenderer || o.playlistPanelVideoRenderer;
     if (r && /^[\w-]{11}$/.test(r.videoId || "") && !seen.has(r.videoId) && !r.upcomingEventData) {
       const title = ytText(r.title);
       if (title) { seen.add(r.videoId); out.push({ id: r.videoId, title, channel: ytText(r.ownerText || r.shortBylineText || r.longBylineText), len: ytText(r.lengthText) }); }
@@ -229,6 +228,28 @@ async function ytData(url) {
   ytCache.set(url, { at: Date.now(), data });
   if (ytCache.size > 300) ytCache.delete(ytCache.keys().next().value);
   return data;
+}
+// Only the videos that belong to a playlist (not the suggestions around it).
+function ytPlaylistItems(data) {
+  const out = [], seen = new Set();
+  (function walk(o, d) {
+    if (!o || typeof o !== "object" || out.length >= 300 || d > 60) return;
+    if (Array.isArray(o)) { for (const x of o) walk(x, d + 1); return; }
+    const r = o.playlistVideoRenderer || o.playlistPanelVideoRenderer;
+    if (r && /^[\w-]{11}$/.test(r.videoId || "") && !seen.has(r.videoId) && r.isPlayable !== false) {
+      const title = ytText(r.title);
+      if (title && !/^\[(Private|Deleted) video\]$/.test(title)) { seen.add(r.videoId); out.push({ id: r.videoId, title, channel: ytText(r.shortBylineText || r.longBylineText), len: ytText(r.lengthText) }); }
+    }
+    for (const k in o) walk(o[k], d + 1);
+  })(data, 0);
+  return out;
+}
+async function ytPlaylist(list, v) {
+  if (!/^[\w-]{10,64}$/.test(list || "")) return { items: [] };
+  let items = [];
+  try { items = ytPlaylistItems(await ytData("https://www.youtube.com/playlist?hl=en&list=" + list)); } catch {}
+  if (!items.length && /^[\w-]{11}$/.test(v || "")) { try { items = ytPlaylistItems(await ytData("https://www.youtube.com/watch?hl=en&v=" + v + "&list=" + list)); } catch {} }
+  return items.length ? { items } : { items: [], error: "Couldn't open that playlist. It may be private." };
 }
 async function ytSuggest(kind, value) {
   try {
@@ -388,10 +409,16 @@ const server = http.createServer(async (req, res) => {
       out.data = r.subs;
     } else if (msg.type === "queue") {
       const d = msg.data || {};
-      if (d.action === "add") {
-        const item = cleanItem(d.item);
-        if (!item || r.queue.length >= 50) { res.writeHead(400).end(); return; }
-        r.queue.push(item); fillTitle(r, item);
+      if (d.action === "add" || d.action === "addMany") {
+        // one video, or a whole playlist / several links at once
+        const list = (d.action === "add" ? [d.item] : Array.isArray(d.items) ? d.items : []).map(cleanItem).filter(Boolean).slice(0, Math.max(0, 300 - r.queue.length));
+        if (!list.length) { res.writeHead(400).end(); return; }
+        if (d.front) r.queue.unshift(...list); else r.queue.push(...list);
+        list.slice(0, 30).forEach((it) => fillTitle(r, it));
+        // nothing playing yet (or the last video finished): start the first one straight away
+        if (d.autostart && !hostOnly) { const first = r.queue.indexOf(list[0]); const [it] = r.queue.splice(first, 1); startItem(r, it, me.name); }
+      } else if (d.action === "clear" && !hostOnly) {
+        r.queue = [];
       } else if (d.action === "remove") {
         r.queue = r.queue.filter((x) => x.id !== d.id);
       } else if (d.action === "up") {
@@ -436,6 +463,11 @@ const server = http.createServer(async (req, res) => {
   if (ICONS[p]) { res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" }).end(ICONS[p]); return; }
   if (p === "/manifest.webmanifest") { res.writeHead(200, { "Content-Type": "application/manifest+json" }).end(MANIFEST); return; }
   if (p === "/sw.js") { res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-cache" }).end(SW); return; }
+  if (p === "/yt/playlist") {
+    const out = await ytPlaylist(url.searchParams.get("list"), url.searchParams.get("v"));
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(out));
+    return;
+  }
   if (p === "/yt/related" || p === "/yt/search") {
     const out = await ytSuggest(p === "/yt/related" ? "related" : "search", url.searchParams.get(p === "/yt/related" ? "id" : "q"));
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(out));
